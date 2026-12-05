@@ -10,7 +10,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -43,8 +45,29 @@ internal class GoogleTranslate(
     private val cache = ConcurrentHashMap<String, String>()
     private val permits = Semaphore(4)
 
+    // Spacing between two requests (settings -> Page translation -> Delay between requests).
+    private val paceLock = Mutex()
+    private var lastRequestAt = 0L
+
+    /** Waits until at least [delayMs] passed since the previous request started. */
+    private suspend fun pace(delayMs: Long) {
+        if (delayMs <= 0) return
+        paceLock.withLock {
+            val wait = lastRequestAt + delayMs - System.currentTimeMillis()
+            if (wait > 0) delay(wait)
+            lastRequestAt = System.currentTimeMillis()
+        }
+    }
+
     /** Translates every text. Result index matches input index; failed ones are null. Throws only if all failed. */
-    suspend fun translate(texts: List<String>, source: OcrScript?, target: String, apiKey: String): List<String?> {
+    suspend fun translate(
+        texts: List<String>,
+        source: OcrScript?,
+        target: String,
+        apiKey: String,
+        delayMs: Long = 0L,
+        keepLines: Boolean = false,
+    ): List<String?> {
         val unique = texts.distinct()
         val results = HashMap<String, String?>()
         var lastError: Throwable? = null
@@ -67,8 +90,8 @@ internal class GoogleTranslate(
                         async {
                             permits.withPermit {
                                 try {
-                                    val out = official(part, sl, target, apiKey)
-                                    part.forEachIndexed { i, t -> store(results, sl, target, t, out.getOrNull(i)) }
+                                    val out = official(part, sl, target, apiKey, delayMs)
+                                    part.forEachIndexed { i, t -> store(results, sl, target, t, out.getOrNull(i), keepLines) }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -82,7 +105,7 @@ internal class GoogleTranslate(
                         async {
                             permits.withPermit {
                                 try {
-                                    store(results, sl, target, t, free(t, sl, target))
+                                    store(results, sl, target, t, free(t, sl, target, delayMs), keepLines)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -99,26 +122,36 @@ internal class GoogleTranslate(
         return texts.map { results[it] }
     }
 
-    private fun store(results: MutableMap<String, String?>, sl: String, tl: String, text: String, tr: String?) {
-        val clean = tr?.let { fixPunctuation(it, tl) }?.takeIf { it.isNotBlank() } ?: return
+    private fun store(
+        results: MutableMap<String, String?>,
+        sl: String,
+        tl: String,
+        text: String,
+        tr: String?,
+        keepLines: Boolean,
+    ) {
+        val clean = tr?.let { fixPunctuation(it, tl, keepLines) }?.takeIf { it.isNotBlank() } ?: return
         synchronized(results) { results[text] = clean }
         if (cache.size > CACHE_MAX) cache.clear()
         cache["$sl|$tl|$text"] = clean
     }
 
-    private fun fixPunctuation(text: String, target: String): String {
+    private fun fixPunctuation(text: String, target: String, keepLines: Boolean): String {
+        if (keepLines) return text.split('\n').joinToString("\n") { fixPunctuation(it, target, false) }
         return if (target == "ar") TextCleanup.arabize(text) else text.trim()
     }
 
-    private suspend fun free(text: String, sl: String, tl: String): String {
+    private suspend fun free(text: String, sl: String, tl: String, delayMs: Long): String {
         val parts = TextCleanup.chunk(text, 1500)
-        return parts.map { freeOne(it, sl, tl) }.joinToString(" ")
+        return parts.map { freeOne(it, sl, tl, delayMs) }.joinToString(" ")
     }
 
-    private suspend fun freeOne(text: String, sl: String, tl: String): String {
+    private suspend fun freeOne(text: String, sl: String, tl: String, delayMs: Long): String {
         var last: Throwable? = null
-        for (attempt in 0 until 3) {
-            if (attempt > 0) delay(500L shl (attempt - 1))
+        for (attempt in 0 until 4) {
+            // back off harder after a failure (rate limit), and never faster than the configured delay
+            if (attempt > 0) delay(maxOf(500L, delayMs) shl (attempt - 1))
+            pace(delayMs)
             val host = if (attempt % 2 == 0) "translate.googleapis.com" else "translate.google.com"
             val url = "https://$host/translate_a/single".toHttpUrl().newBuilder()
                 .addQueryParameter("client", "gtx")
@@ -151,7 +184,14 @@ internal class GoogleTranslate(
         return out
     }
 
-    private suspend fun official(texts: List<String>, sl: String, tl: String, key: String): List<String> {
+    private suspend fun official(
+        texts: List<String>,
+        sl: String,
+        tl: String,
+        key: String,
+        delayMs: Long,
+    ): List<String> {
+        pace(delayMs)
         val payload = buildJsonObject {
             put("q", JsonArray(texts.map { JsonPrimitive(it) }))
             if (sl != "auto") put("source", sl)

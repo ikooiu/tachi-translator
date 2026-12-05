@@ -97,6 +97,23 @@ class ReaderTranslator(
         }
     }
 
+    /**
+     * Translates plain text paragraphs (used by the novel reader). Same settings as page translation: target language,
+     * optional API key and the delay between requests. Failed paragraphs come back as null.
+     */
+    suspend fun translateTexts(texts: List<String>, keepLines: Boolean = false): List<String?> {
+        if (texts.isEmpty()) return emptyList()
+        val source = OcrScript.fromCode(prefs.sourceLanguage.get().takeUnless { it == "auto" })
+        return google.translate(
+            texts,
+            source,
+            prefs.targetLanguage.get(),
+            prefs.googleApiKey.get().trim(),
+            prefs.requestDelayMs.get().toLong(),
+            keepLines,
+        )
+    }
+
     // region pipeline
 
     private suspend fun process(
@@ -128,7 +145,7 @@ class ReaderTranslator(
                 return null
             }
 
-            val translated = google.translate(found.map { it.text }, script, target, prefs.googleApiKey.get().trim())
+            val translated = google.translate(found.map { it.text }, script, target, prefs.googleApiKey.get().trim(), prefs.requestDelayMs.get().toLong())
             val items = ArrayList<RenderItem>()
             found.forEachIndexed { i, f ->
                 val tr = translated[i] ?: return@forEachIndexed
