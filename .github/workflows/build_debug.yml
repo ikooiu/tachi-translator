@@ -28,7 +28,10 @@ jobs:
 
       - name: Make gradlew executable
         run: chmod +x gradlew
-        
+
+      - name: Fix code formatting
+        run: ./gradlew spotlessApply
+
       - name: Build app
         run: ./gradlew assembleDebug
 
@@ -37,3 +40,4 @@ jobs:
         with:
           name: TachiyomiSY-translation-debug
           path: app/build/outputs/apk/debug/*.apk
+EOF
