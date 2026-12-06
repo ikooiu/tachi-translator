@@ -22,6 +22,12 @@ class TranslationPreferences(
     /** Optional Google Cloud Translation key. Empty = use the free Google Translate endpoint. */
     val googleApiKey: Preference<String> = preferenceStore.getString(Preference.privateKey("translation_google_api_key"), "")
 
+    /**
+     * Minimum time in milliseconds between two translation requests. Raise it if the free endpoint rate-limits you
+     * and some bubbles are skipped. 0 = no spacing.
+     */
+    val requestDelayMs: Preference<Int> = preferenceStore.getInt("translation_request_delay_ms", 700)
+
     /** Keep translated pages on disk so reopening a chapter is instant. */
     val cacheResults: Preference<Boolean> = preferenceStore.getBoolean("translation_cache_results", true)
 
@@ -31,6 +37,9 @@ class TranslationPreferences(
     }
 
     companion object {
+        const val DELAY_STEP_MS = 100
+        const val DELAY_MAX_MS = 5000
+
         /** Bump when detection / rendering changes so old cached pages are not reused. */
         const val RENDER_VERSION = "1"
 

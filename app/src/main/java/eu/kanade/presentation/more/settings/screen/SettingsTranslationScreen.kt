@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -38,6 +39,8 @@ object SettingsTranslationScreen : SearchableSettings {
         LaunchedEffect(Unit) {
             cacheBytes = withContext(Dispatchers.IO) { ReaderTranslator.instance.cacheSize() }
         }
+
+        val requestDelay by prefs.requestDelayMs.collectAsState()
 
         val sourceNames = mapOf(
             "auto" to stringResource(SYMR.strings.translation_lang_auto),
@@ -65,6 +68,14 @@ object SettingsTranslationScreen : SearchableSettings {
                         preference = prefs.targetLanguage,
                         entries = TranslationPreferences.TARGET_LANGUAGES,
                         title = stringResource(SYMR.strings.pref_translation_target_language),
+                    ),
+                    Preference.PreferenceItem.SliderPreference(
+                        value = requestDelay / TranslationPreferences.DELAY_STEP_MS,
+                        valueRange = 0..(TranslationPreferences.DELAY_MAX_MS / TranslationPreferences.DELAY_STEP_MS),
+                        title = stringResource(SYMR.strings.pref_translation_request_delay),
+                        subtitle = stringResource(SYMR.strings.pref_translation_request_delay_summary),
+                        valueString = "%.1f s".format(requestDelay / 1000f),
+                        onValueChanged = { prefs.requestDelayMs.set(it * TranslationPreferences.DELAY_STEP_MS) },
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = prefs.showReaderButton,

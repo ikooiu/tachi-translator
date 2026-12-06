@@ -7,6 +7,7 @@ import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.GetApp
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.NewReleases
@@ -49,6 +50,7 @@ fun MoreScreen(
     onClickSettings: () -> Unit,
     onClickAbout: () -> Unit,
     onClickBatchAdd: () -> Unit,
+    onClickNovelMode: () -> Unit,
     onClickUpdates: () -> Unit,
     onClickHistory: () -> Unit,
 ) {
@@ -61,6 +63,16 @@ fun MoreScreen(
             item {
                 LogoHeader()
             }
+            // NOVEL MODE -->
+            item {
+                TextPreferenceWidget(
+                    title = stringResource(SYMR.strings.novel_mode_switch),
+                    subtitle = stringResource(SYMR.strings.novel_mode_switch_summary),
+                    icon = Icons.Outlined.AutoStories,
+                    onPreferenceClick = onClickNovelMode,
+                )
+            }
+            // NOVEL MODE <--
             item {
                 SwitchPreferenceWidget(
                     title = stringResource(MR.strings.label_downloaded_only),

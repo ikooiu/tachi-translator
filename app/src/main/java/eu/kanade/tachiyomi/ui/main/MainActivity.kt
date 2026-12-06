@@ -75,6 +75,8 @@ import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.ui.deeplink.DeepLinkScreen
+import eu.kanade.tachiyomi.novel.NovelPreferences
+import eu.kanade.tachiyomi.novel.ui.NovelRoot
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.more.NewUpdateScreen
@@ -206,6 +208,14 @@ class MainActivity : BaseActivity() {
                     navigationBarStyle = if (isSystemInDarkTheme) darkStyle else lightStyle,
                 )
             }
+
+            // NOVEL MODE -->
+            val novelMode by NovelPreferences.novelMode.collectAsState()
+            if (novelMode) {
+                NovelRoot()
+                return@setComposeContent
+            }
+            // NOVEL MODE <--
 
             Navigator(
                 screen = HomeScreen,
