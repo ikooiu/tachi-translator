@@ -16,7 +16,10 @@ import java.security.MessageDigest
 /** Sites, library, and the caches for chapter text and translations of the novel mode. */
 object NovelRepository {
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val context: Application by lazy { Injekt.get() }
     private val textDir by lazy { File(context.cacheDir, "novel_text") }
     private val translatedDir by lazy { File(context.cacheDir, "novel_translated") }
@@ -32,6 +35,7 @@ object NovelRepository {
             name = "Royal Road",
             baseUrl = "https://www.royalroad.com",
             popularUrl = "https://www.royalroad.com/fictions/weekly-popular?page={page}",
+            latestUrl = "https://www.royalroad.com/fictions/latest-updates?page={page}",
             searchUrl = "https://www.royalroad.com/fictions/search?title={query}&page={page}",
             listItem = ".fiction-list-item",
             listLink = "h2.fiction-title a",
@@ -40,7 +44,10 @@ object NovelRepository {
             detailCover = "img.thumbnail",
             detailAuthor = "h4 a[href*=profile]",
             detailDescription = ".description",
-            chapterItem = "#chapters tbody tr a[href*=chapter]",
+            detailGenres = ".fiction-info .tags a",
+            chapterRow = "#chapters tbody tr",
+            chapterItem = "a[href*=chapter]",
+            chapterDate = "time",
             contentSelector = ".chapter-content",
         ),
         NovelSiteConfig(
@@ -48,6 +55,7 @@ object NovelRepository {
             name = "NovelFull",
             baseUrl = "https://novelfull.com",
             popularUrl = "https://novelfull.com/most-popular?page={page}",
+            latestUrl = "https://novelfull.com/latest-release-novel?page={page}",
             searchUrl = "https://novelfull.com/search?keyword={query}&page={page}",
             listItem = ".list-truyen .row",
             listLink = "h3.truyen-title a",
@@ -56,6 +64,8 @@ object NovelRepository {
             detailCover = ".book img",
             detailAuthor = ".info a[href*=author]",
             detailDescription = ".desc-text",
+            detailStatus = ".info a[href*=status]",
+            detailGenres = ".info a[href*=genre]",
             idSelector = "#rating",
             idAttr = "data-novel-id",
             chapterListUrl = "https://novelfull.com/ajax/chapter-option?novelId={id}",
@@ -97,40 +107,89 @@ object NovelRepository {
 
     // endregion
 
-    // region library
+    // region states (library, read marks, bookmarks, history, chapter settings)
 
-    private fun decodeLibrary(raw: String): List<LibraryEntry> = try {
-        json.decodeFromString(ListSerializer(LibraryEntry.serializer()), raw)
+    private val statesSerializer = ListSerializer(NovelState.serializer())
+
+    private fun decodeStates(raw: String): List<NovelState> = try {
+        json.decodeFromString(statesSerializer, raw)
     } catch (_: Exception) {
         emptyList()
     }
 
-    fun library(): List<LibraryEntry> = decodeLibrary(NovelPreferences.library.get())
+    fun states(): List<NovelState> = decodeStates(NovelPreferences.states.get())
 
-    fun libraryFlow(): Flow<List<LibraryEntry>> = NovelPreferences.library.changes().map { decodeLibrary(it) }
+    fun statesFlow(): Flow<List<NovelState>> = NovelPreferences.states.changes().map { decodeStates(it) }
 
-    private fun saveLibrary(list: List<LibraryEntry>) {
-        NovelPreferences.library.set(json.encodeToString(ListSerializer(LibraryEntry.serializer()), list))
+    fun state(url: String): NovelState? = states().firstOrNull { it.url == url }
+
+    /** Changes the state of a novel (creates it if the novel was never seen before). */
+    fun edit(item: NovelItem, block: (NovelState) -> NovelState) {
+        val list = states().toMutableList()
+        val i = list.indexOfFirst { it.url == item.url }
+        val current = if (i >= 0) list[i] else NovelState(item.siteId, item.url, item.title, item.cover)
+        val updated = block(current)
+        if (i >= 0) list[i] = updated else list.add(updated)
+        NovelPreferences.states.set(json.encodeToString(statesSerializer, list))
     }
 
-    fun entry(url: String): LibraryEntry? = library().firstOrNull { it.url == url }
-
-    fun add(item: NovelItem) {
-        if (entry(item.url) != null) return
-        saveLibrary(library() + LibraryEntry(item.siteId, item.url, item.title, item.cover, addedAt = System.currentTimeMillis()))
+    fun toggleLibrary(item: NovelItem) = edit(item) {
+        if (it.inLibrary) {
+            it.copy(inLibrary = false)
+        } else {
+            it.copy(
+                inLibrary = true,
+                addedAt = System.currentTimeMillis(),
+                title = item.title,
+                cover = item.cover ?: it.cover,
+            )
+        }
     }
 
-    fun remove(url: String) = saveLibrary(library().filterNot { it.url == url })
+    fun setRead(item: NovelItem, chapterUrls: Collection<String>, read: Boolean) = edit(item) {
+        it.copy(readUrls = if (read) it.readUrls + chapterUrls else it.readUrls - chapterUrls.toSet())
+    }
 
-    /** Remembers the chapter in the library (only for novels that are in it). */
-    fun markRead(novelUrl: String, chapterUrl: String) {
-        val list = library()
-        if (list.none { it.url == novelUrl }) return
-        saveLibrary(
-            list.map {
-                if (it.url == novelUrl) it.copy(readUrls = it.readUrls + chapterUrl, lastChapterUrl = chapterUrl) else it
+    fun setBookmarked(item: NovelItem, chapterUrls: Collection<String>, bookmarked: Boolean) = edit(item) {
+        it.copy(
+            bookmarkedUrls = if (bookmarked) {
+                it.bookmarkedUrls + chapterUrls
+            } else {
+                it.bookmarkedUrls - chapterUrls.toSet()
             },
         )
+    }
+
+    /** Remembers the chapter being read (this is what the History tab shows). */
+    fun setLastRead(item: NovelItem, chapter: NovelChapterRef) = edit(item) {
+        it.copy(lastChapterUrl = chapter.url, lastChapterName = chapter.name, lastReadAt = System.currentTimeMillis())
+    }
+
+    fun clearHistory(item: NovelItem) = edit(item) { it.copy(lastReadAt = 0L) }
+
+    fun setChapterCount(item: NovelItem, count: Int) = edit(item) { it.copy(chapterCount = count) }
+
+    // endregion
+
+    // region page cache
+
+    private val metaDir by lazy { File(context.cacheDir, "novel_meta") }
+
+    suspend fun cachedMeta(url: String): NovelMeta? = withContext(Dispatchers.IO) {
+        try {
+            val file = File(metaDir, key(url))
+            if (file.isFile) json.decodeFromString(NovelMeta.serializer(), file.readText()) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun saveMeta(url: String, meta: NovelMeta) = withContext(Dispatchers.IO) {
+        try {
+            metaDir.mkdirs()
+            File(metaDir, key(url)).writeText(json.encodeToString(NovelMeta.serializer(), meta))
+        } catch (_: Exception) {
+        }
     }
 
     // endregion
@@ -139,7 +198,10 @@ object NovelRepository {
 
     private fun key(vararg parts: String): String {
         val md = MessageDigest.getInstance("SHA-1")
-        parts.forEach { md.update(it.toByteArray()); md.update(0.toByte()) }
+        parts.forEach {
+            md.update(it.toByteArray())
+            md.update(0.toByte())
+        }
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
@@ -161,6 +223,7 @@ object NovelRepository {
 
     fun clearCaches() {
         textDir.deleteRecursively()
+        metaDir.deleteRecursively()
         translatedDir.deleteRecursively()
     }
 

@@ -31,9 +31,6 @@ jobs:
 
       - name: Fix code formatting
         run: ./gradlew spotlessApply
-      
-      - name: Fix code formatting
-        run: ./gradlew spotlessApply
         
       - name: Build app
         run: ./gradlew assembleDebug
