@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.GTranslate
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
@@ -26,6 +28,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,13 +49,14 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.util.Screen
-import eu.kanade.tachiyomi.novel.NovelChapterRef
+import eu.kanade.tachiyomi.novel.NovelItem
 import eu.kanade.tachiyomi.novel.NovelPreferences
 import eu.kanade.tachiyomi.novel.NovelRepository
 import eu.kanade.tachiyomi.ui.reader.translation.ReaderTranslator
 import eu.kanade.tachiyomi.ui.reader.translation.TranslationPreferences
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CancellationException
+import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
@@ -63,7 +68,7 @@ import uy.kohesive.injekt.api.get
 class NovelChapterScreen(
     private val siteId: String,
     private val novelUrl: String,
-    private val startIndex: Int,
+    private val startChapterUrl: String,
 ) : Screen() {
 
     @Composable
@@ -72,8 +77,14 @@ class NovelChapterScreen(
         val context = LocalContext.current
         val translationPrefs = remember { Injekt.get<TranslationPreferences>() }
 
-        var index by rememberSaveable { mutableIntStateOf(startIndex) }
+        var currentUrl by rememberSaveable { mutableStateOf(startChapterUrl) }
+        // chapters in reading order (first chapter first)
         var chapters by remember { mutableStateOf(NovelRepository.chapterLists[novelUrl].orEmpty()) }
+        val index = chapters.indexOfFirst { it.url == currentUrl }
+        val states by NovelRepository.statesFlow().collectAsState(initial = NovelRepository.states())
+        val novelState = states.firstOrNull { it.url == novelUrl }
+        val novel = NovelItem(siteId, novelUrl, novelState?.title.orEmpty(), novelState?.cover)
+        val listState = rememberLazyListState()
         var paragraphs by remember { mutableStateOf<List<String>>(emptyList()) }
         var translated by remember { mutableStateOf<List<String?>>(emptyList()) }
         var loading by remember { mutableStateOf(true) }
@@ -91,7 +102,8 @@ class NovelChapterScreen(
         LaunchedEffect(novelUrl) {
             if (chapters.isEmpty()) {
                 try {
-                    val (_, list) = NovelRepository.scraper(siteId).load(novelUrl)
+                    val list = NovelRepository.cachedMeta(novelUrl)?.chapters
+                        ?: NovelRepository.scraper(siteId).load(novelUrl).second
                     NovelRepository.chapterLists[novelUrl] = list
                     chapters = list
                 } catch (e: CancellationException) {
@@ -104,7 +116,7 @@ class NovelChapterScreen(
         }
 
         // load the text of the current chapter
-        LaunchedEffect(index, chapters, retry) {
+        LaunchedEffect(currentUrl, chapters, retry) {
             val chapter = chapters.getOrNull(index) ?: return@LaunchedEffect
             loading = true
             failed = false
@@ -112,7 +124,7 @@ class NovelChapterScreen(
             translated = emptyList()
             try {
                 paragraphs = NovelRepository.chapterText(siteId, chapter.url)
-                NovelRepository.markRead(novelUrl, chapter.url)
+                NovelRepository.setLastRead(novel, chapter)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -123,7 +135,7 @@ class NovelChapterScreen(
         }
 
         // translate it when translation is on
-        LaunchedEffect(index, paragraphs, translateOn) {
+        LaunchedEffect(currentUrl, paragraphs, translateOn) {
             val chapter = chapters.getOrNull(index)
             if (!translateOn || paragraphs.isEmpty() || chapter == null) {
                 translated = emptyList()
@@ -157,6 +169,20 @@ class NovelChapterScreen(
             }
         }
 
+        // the chapter counts as read when its end was reached
+        val atEnd by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                last != null && last.index == info.totalItemsCount - 1
+            }
+        }
+        LaunchedEffect(atEnd, currentUrl, paragraphs) {
+            if (atEnd && paragraphs.isNotEmpty()) NovelRepository.setRead(novel, listOf(currentUrl), true)
+        }
+
+        val bookmarked = novelState?.bookmarkedUrls?.contains(currentUrl) == true
+
         val (bg, fg) = when (theme) {
             1 -> Color(0xFFF4ECD8) to Color(0xFF3B3226)
             2 -> Color(0xFF121212) to Color(0xFFD8D8D8)
@@ -172,13 +198,18 @@ class NovelChapterScreen(
                     actions = {
                         AppBarActions(
                             listOf(
-                                eu.kanade.presentation.components.AppBar.Action(
+                                AppBar.Action(
+                                    title = stringResource(MR.strings.action_filter_bookmarked),
+                                    icon = if (bookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    onClick = { NovelRepository.setBookmarked(novel, listOf(currentUrl), !bookmarked) },
+                                ),
+                                AppBar.Action(
                                     title = stringResource(SYMR.strings.novel_translate),
                                     icon = Icons.Outlined.GTranslate,
                                     iconTint = if (translateOn) MaterialTheme.colorScheme.primary else null,
                                     onClick = { NovelPreferences.translateOn.set(!translateOn) },
                                 ),
-                                eu.kanade.presentation.components.AppBar.Action(
+                                AppBar.Action(
                                     title = stringResource(SYMR.strings.novel_reader_appearance),
                                     icon = Icons.Outlined.TextFields,
                                     onClick = { showStyle = true },
@@ -198,8 +229,7 @@ class NovelChapterScreen(
                         TextButton(onClick = { retry++ }) { Text("Retry") }
                     }
                 } else {
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(index) { listState.scrollToItem(0) }
+                    LaunchedEffect(currentUrl) { listState.scrollToItem(0) }
                     val rtl = translateOn && translated.isNotEmpty() && target in TranslationPreferences.RTL_LANGUAGES
                     val direction = if (rtl) LayoutDirection.Rtl else LocalLayoutDirection.current
 
@@ -232,9 +262,15 @@ class NovelChapterScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    TextButton(enabled = index > 0, onClick = { index-- }) { Text("‹") }
+                                    TextButton(
+                                        enabled = index > 0,
+                                        onClick = { currentUrl = chapters[index - 1].url },
+                                    ) { Text("‹") }
                                     Text("${index + 1} / ${chapters.size}", color = fg)
-                                    Button(enabled = index < chapters.size - 1, onClick = { index++ }) { Text("›") }
+                                    Button(
+                                        enabled = index in 0 until chapters.size - 1,
+                                        onClick = { currentUrl = chapters[index + 1].url },
+                                    ) { Text("›") }
                                 }
                             }
                         }
